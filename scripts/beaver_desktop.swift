@@ -12,6 +12,25 @@ final class BeaverPanel: NSPanel {
 final class BeaverView: WKWebView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var needsPanelToBecomeKey: Bool { false }
+
+    // A non-activating accessory panel has no active menu bar, so standard Cmd editing shortcuts
+    // (Cut/Copy/Paste/Select All/Undo/Redo) must be dispatched explicitly to the responder chain.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
+            switch key {
+            case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
+            case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+            case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+            case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
+            case "z": return NSApp.sendAction(Selector(("undo:")), to: nil, from: self)
+            default: break
+            }
+        } else if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+            return NSApp.sendAction(Selector(("redo:")), to: nil, from: self)
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 func desktopSettings() -> (origin: URL, secret: String)? {
@@ -84,6 +103,20 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     var retry = 0.25
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let mainMenu = NSMenu()
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+
         if follow {
             Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(checkParent(_:)), userInfo: nil, repeats: true)
         }
