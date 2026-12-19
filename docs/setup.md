@@ -82,7 +82,13 @@ python3 scripts/install_codex_notify.py
 python3 scripts/install_codex_hooks.py
 ```
 
-All three installers support `--dry-run` and `--remove`.
+**Antigravity CLI.** Install global lifecycle hooks in `~/.gemini/config/hooks.json`.
+
+```sh
+python3 scripts/install_antigravity_hooks.py
+```
+
+Add `--no-answers` for notifications only, or `--approvals` to also gate `run_command` through Busy Beaver approvals. All four installers support `--dry-run` and `--remove`.
 
 **Desktop replies.** For automatic delivery to Claude Code in Cursor or the Codex app, install Xcode's
 command line tools. Grant the app running the service access in System Settings > Privacy & Security >

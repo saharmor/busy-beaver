@@ -35,7 +35,7 @@ NEXT = {
 MAX_PER_AGENT = 1
 MAX_RUNNING = 2
 MAX_FIXES_PER_REPO = 1
-LOCAL_AGENTS = ("claude", "codex")
+LOCAL_AGENTS = ("claude", "codex", "antigravity")
 LOCAL_PER_DAY = 10
 DEVIN_PER_DAY = 3
 # What a ledger line keeps: enough to count the caps without the task's folder.

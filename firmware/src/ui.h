@@ -173,9 +173,9 @@ struct Board {
   // phase: working (Cancel, "nothing ordered yet"), placing, discarding, listing (your past orders: Close, Dec 9)
   String foodAsked, foodStep, foodPhase;
   uint32_t foodElapsed = 0, foodAt = 0;   // seconds Devin had worked when foodAt (millis) arrived
-  // The agents a new task may go to (the lab's "tasks": "claude", "codex", "devin"). None: voice tasks are off, and
-  // the main screen has no New task button.
-  std::array<String, 3> tasks;
+  // The agents a new task may go to (the lab's "tasks": "claude", "codex", "antigravity", "devin"). None: voice tasks
+  // are off, and the main screen has no New task button.
+  std::array<String, 4> tasks;
   uint8_t taskCount = 0;
 };
 void pollFedSound(const Board& board);

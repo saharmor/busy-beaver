@@ -34,8 +34,8 @@ from device_link import ascii_text
 from easy_yes import Verdict, classify, log_line, redact
 from targets import Target
 from task_parser import AGENTS, DEVIN_ACUS, HOLD_TO_START, Proposal, Refusal, parse_task, readback
-from task_runners import BUSY, SAFETY, STOPPED, ClaudeRun, CodexRun, claude_argv, claude_resume_argv, codex_argv, \
-    codex_resume_argv
+from task_runners import BUSY, SAFETY, STOPPED, AntigravityRun, ClaudeRun, CodexRun, antigravity_argv, \
+    antigravity_resume_argv, claude_argv, claude_resume_argv, codex_argv, codex_resume_argv
 from task_store import ACTIVE, ENDED, NEXT, Task, TaskStore
 from watch import AGENTS as FULL_NAMES
 from watch import Watcher, make_tag
@@ -98,6 +98,7 @@ class TaskSettings:
     default_alias: str
     claude: Pinned | None = None
     codex: Pinned | None = None
+    antigravity: Pinned | None = None
     codex_model: str = CODEX_MODEL
     model: object = None  # the OpenAI client that reads task lines and sorts easy questions; None: fixed rules only
     easy_yes: bool = False
@@ -223,7 +224,10 @@ class TaskManager:
         return any(t.thread_id == thread_id for t in self._store.all())
 
     def owns_claude(self, session_id: str) -> bool:
-        return any(t.session_id == session_id for t in self._store.all())
+        return any(t.agent == "claude" and t.session_id == session_id for t in self._store.all())
+
+    def owns_antigravity(self, session_id: str) -> bool:
+        return any(t.agent == "antigravity" and t.session_id == session_id for t in self._store.all())
 
     def owns_devin(self, session_id: str) -> bool:
         return any(t.devin_id == session_id for t in self._store.all())
@@ -290,14 +294,16 @@ class TaskManager:
             return f"claude --resume {task.session_id} --fork-session"
         if task.agent == "codex" and task.thread_id:
             return f"codex resume {task.thread_id}"
+        if task.agent == "antigravity" and task.session_id:
+            return f"agy --conversation {task.session_id}"
         return ""
 
     # Proposing
 
     def available(self) -> list[str]:
-        """The agents a new task may go to, for the beaver's New task screen: Claude Code and Codex when their CLI was
-        found, Devin when starting it from the beaver is allowed and a Devin client exists."""
-        found = [agent for agent in ("claude", "codex") if self._pinned(agent) is not None]
+        """The agents a new task may go to, for the beaver's New task screen: Claude Code, Codex and Antigravity when
+        their CLI was found, Devin when starting it from the beaver is allowed and a Devin client exists."""
+        found = [agent for agent in ("claude", "codex", "antigravity") if self._pinned(agent) is not None]
         return found + ["devin"] if self._settings.allow_devin and self._devin is not None else found
 
     async def heard(self, text: str, agent: str | None = None) -> None:
@@ -391,7 +397,13 @@ class TaskManager:
         return ""
 
     def _pinned(self, agent: str) -> Pinned | None:
-        return self._settings.claude if agent == "claude" else self._settings.codex if agent == "codex" else None
+        if agent == "claude":
+            return self._settings.claude
+        if agent == "codex":
+            return self._settings.codex
+        if agent == "antigravity":
+            return self._settings.antigravity
+        return None
 
     def _quota(self, agent: str) -> tuple[str, str]:
         """(refusal, warning) from the agent's usage: refuse at 95% of five hours or 90% of the week, warn at 80%."""
@@ -574,6 +586,8 @@ class TaskManager:
         await self._say(f"Started. Task {task.id}.")
         if task.agent == "claude":
             args = claude_argv(task.mode, task.transcript, task.session_id, f"beaver-{task.id} {task.title}")
+        elif task.agent == "antigravity":
+            args = antigravity_argv(task.mode, task.transcript)
         else:
             args = codex_argv(task.mode, task.transcript, cwd, self._folder(task) / "last.txt",
                               self._settings.codex_model)
@@ -603,7 +617,7 @@ class TaskManager:
         run = None
 
         async def on_session(session_id: str) -> None:
-            field = "session_id" if task.agent == "claude" else "thread_id"
+            field = "thread_id" if task.agent == "codex" else "session_id"
             if task.state == "starting":
                 self._store.set_state(task, "running", **{field: session_id})
             elif getattr(task, field) != session_id:
@@ -627,7 +641,7 @@ class TaskManager:
                 await self._fail(task, f"Task {task.id} ended, but the lab could not read how. "
                                        "Nothing changed in your files.")
 
-        cls = ClaudeRun if task.agent == "claude" else CodexRun
+        cls = ClaudeRun if task.agent == "claude" else AntigravityRun if task.agent == "antigravity" else CodexRun
         run = self._make_run(cls, pinned.path, cwd, task.mode, args, on_session=on_session, on_step=on_step,
                              on_done=on_done)
         self._runs[task.id] = run
@@ -753,6 +767,8 @@ class TaskManager:
             head = await asyncio.to_thread(git_head, Path(task.cwd))
             if task.agent == "claude":
                 args = claude_resume_argv(task.session_id, YES, task.mode)
+            elif task.agent == "antigravity":
+                args = antigravity_resume_argv(task.session_id, YES, task.mode)
             else:
                 args = codex_resume_argv(task.thread_id, YES, task.mode, self._folder(task) / "last-yes.txt",
                                          self._settings.codex_model)

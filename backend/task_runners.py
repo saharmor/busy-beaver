@@ -34,6 +34,7 @@ CLAUDE_MAX_TURNS = {"investigate": 25, "report": 25, "fix": 40}
 CLAUDE_BUDGET_USD = "5"  # a runaway guard only: under about $0.25 it kills a run, because the estimate uses list price
 CLAUDE_NO_HOOKS = '{"disableAllHooks":true}'
 CODEX_SANDBOX = {"investigate": "read-only", "report": "read-only", "fix": "workspace-write"}
+ANTIGRAVITY_MODE = {"investigate": "plan", "report": "plan", "fix": "accept-edits"}
 WALL_CLOCK = {"investigate": 15 * 60, "report": 15 * 60, "fix": 25 * 60}  # seconds
 GRACE_SECONDS = 5.0  # between SIGINT, SIGTERM and SIGKILL to the group
 STEP_SECONDS = 5.0  # at most one step line this often
@@ -127,6 +128,18 @@ def codex_resume_argv(thread_id: str, text: str, mode: str, last_path: Path, mod
     in the original folder."""
     return ["exec", "resume", "--ignore-user-config", "--ignore-rules", "-c", f'sandbox_mode="{CODEX_SANDBOX[mode]}"',
             "-c", f'model="{model}"', "--json", "-o", str(last_path), thread_id, text]
+
+
+def antigravity_argv(mode: str, prompt: str) -> list[str]:
+    """The arguments after the agy binary for a new run: plan mode for read-only tasks, accept-edits in a fix worktree."""
+    return ["--output-format", "stream-json", "--disable-slash-commands", "--mode", ANTIGRAVITY_MODE[mode],
+            f"-p={_prompt(mode, prompt)}"]
+
+
+def antigravity_resume_argv(conversation_id: str, text: str, mode: str) -> list[str]:
+    """Sends text (e.g. an easy 'Yes.') into an Antigravity conversation the lab started."""
+    return ["--conversation", conversation_id, "--output-format", "stream-json", "--disable-slash-commands",
+            "--mode", ANTIGRAVITY_MODE[mode], f"-p={text}"]
 
 
 def claude_step(tool: object, args: object) -> str:
@@ -365,4 +378,49 @@ class CodexRun(AgentRun):
             return True, self._text, ""
         if "already has an active writer" in stderr:
             return False, "", BUSY
+        return False, "", ERROR
+
+
+class AntigravityRun(AgentRun):
+    """An `agy --output-format stream-json -p=...` run, or `--conversation <id>` resume.
+
+    The first init event verifies cwd and supplies conversation_id; step_update events update the progress line;
+    the final result event supplies status ('SUCCESS') and response text.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.conversation_id: str | None = None
+        self.result: dict | None = None
+
+    async def _event(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "init":
+            init = _dict(event.get("init"))
+            cwd = init.get("cwd")
+            if isinstance(cwd, str) and cwd and os.path.realpath(cwd) != os.path.realpath(self.cwd):
+                log.warning("Antigravity run refused at launch: cwd %r != %r", cwd, str(self.cwd))
+                self._ended_by = SAFETY
+                self._signal(signal.SIGKILL)
+                return
+            cid = str(event.get("conversation_id") or "")
+            if cid and self.conversation_id is None:
+                self.conversation_id = cid
+                await self._call(self.on_session, cid)
+        elif kind == "step_update":
+            upd = _dict(event.get("step_update"))
+            step_type = str(upd.get("step_type") or "")
+            if step_type and step_type not in ("user_input", "agent_response") and upd.get("state") == "ACTIVE":
+                await self._step(f"using {step_type.replace('_', ' ')}"[:STEP_CHARS])
+        elif kind == "result":
+            self.result = _dict(event.get("result"))
+            cid = str(self.result.get("conversation_id") or "")
+            if cid and self.conversation_id is None:
+                self.conversation_id = cid
+                await self._call(self.on_session, cid)
+
+    def _outcome(self, returncode: int | None, stderr: str) -> tuple[bool, str, str]:
+        result = self.result or {}
+        if result.get("status") == "SUCCESS" and returncode == 0:
+            return True, str(result.get("response") or ""), ""
         return False, "", ERROR

@@ -4,6 +4,8 @@ Claude Code: every session writes ~/.claude/projects/<folder>/<session>.jsonl (b
 subagents/). A turn runs from a prompt to the reply that ends it (or "[Request interrupted"); a turn still going counts
 up to now while its log was written in the last few minutes.
 Codex: each conversation writes ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl with task_started / task_complete.
+Antigravity: each conversation writes ~/.gemini/antigravity*/brain/<id>/.system_generated/logs/transcript.jsonl with
+USER_INPUT and PLANNER_RESPONSE steps.
 
 From those intervals: "busy" is the wall-clock time with at least one agent working, "agents" sums every agent's time
 (three agents for an hour is three hours), "peak" is the most agents working at once.
@@ -143,6 +145,27 @@ def _codex_step(log: _Log, entry: dict, ts: float | None, since: float) -> None:
         log.tokens = max(0, total - log.baseline)
 
 
+def _antigravity_step(log: _Log, entry: dict, ts: float | None, since: float) -> None:
+    if ts is None or ts < since:
+        return
+    kind = entry.get("type")
+    if kind not in ("USER_INPUT", "PLANNER_RESPONSE"):
+        return
+    log.last = ts
+    if kind == "USER_INPUT":
+        if log.start is not None:
+            log.closed.append((log.start, ts))
+        log.start = ts
+        return
+    step_idx = entry.get("step_index")
+    key = f"ag:{step_idx}" if isinstance(step_idx, int) else ""
+    if key and key not in log.messages:
+        log.messages[key] = _count(entry, "input_tokens") + _count(entry, "output_tokens")
+    if not entry.get("tool_calls") and log.start is not None:
+        log.closed.append((log.start, ts))
+        log.start = None
+
+
 def _first_today(f: BinaryIO, size: int, since: float) -> int:
     """A line start at or before today's first entry, searching backwards from the end in chunks. Reading from
     there skips the few older lines; this way a line longer than a chunk can never hide today's first entry."""
@@ -161,7 +184,7 @@ def _first_today(f: BinaryIO, size: int, since: float) -> int:
     return 0
 
 
-_STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
+_STAMP = re.compile(rb'"(?:timestamp|created_at)"\s*:\s*"([^"]+)"')
 
 
 def _line_time(line: bytes) -> float | None:
@@ -173,9 +196,11 @@ def _line_time(line: bytes) -> float | None:
 class AgentDay:
     def __init__(self, claude_root: Path | None = Path.home() / ".claude" / "projects",
                  codex_root: Path | None = Path.home() / ".codex" / "sessions",
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 antigravity_root: Path | None = None):
         self._claude_root = claude_root
         self._codex_root = codex_root
+        self._antigravity_root = antigravity_root
         self._clock = clock
         self._logs: dict[Path, _Log] = {}
         self._day = None
@@ -230,6 +255,8 @@ class AgentDay:
             if step is _claude_step:
                 if not owns_claude or not owns_claude(log.session_id or path.stem):
                     messages.update(log.messages)  # a fork can repeat messages from another file
+            elif step is _antigravity_step:
+                tokens += sum(log.messages.values())
             elif not (owns_thread and log.session_id and owns_thread(log.session_id)):
                 tokens += log.tokens
         today = [(max(a, since), b) for a, b in intervals if b > since and b > a]
@@ -242,6 +269,8 @@ class AgentDay:
         # Resumed conversations still live in the folder where they started, even weeks later.
         for path, stat in recent_logs(self._codex_root, "*/*/*/rollout-*.jsonl", since):
             yield path, stat, _codex_step
+        for path, stat in recent_logs(self._antigravity_root, "antigravity*/brain/*/.system_generated/logs/transcript.jsonl", since):
+            yield path, stat, _antigravity_step
 
     @staticmethod
     def _read(path: Path, size: int, log: _Log, since: float, step) -> None:
@@ -261,7 +290,7 @@ class AgentDay:
         metadata = records(header.split(b"\n")[:-1], (b'"session_meta"', b'"entrypoint"', b'"turnOrigin"'))
         for entry in chain(metadata, records(lines)):
             # The entry's own time: a message can quote other "timestamp" values (tool output, logs).
-            step(log, entry, _epoch(entry.get("timestamp")), since)
+            step(log, entry, _epoch(entry.get("timestamp") or entry.get("created_at")), since)
 
 
 def _union(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:

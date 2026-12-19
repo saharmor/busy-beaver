@@ -80,7 +80,7 @@
   const screen = byId("screen");
   // Lab only (a copy of the repo's web/ client): show the agent's logo while the server's card is up.
   const agentLogo = byId("agent-logo");
-  const LOGOS = { "Claude Code": "claude", Codex: "openai", Devin: "devin" };
+  const LOGOS = { "Claude Code": "claude", Codex: "openai", Devin: "devin", Antigravity: "antigravity" };
   function showAgentLogo(card) {
     const name = card && LOGOS[card.agent];
     agentLogo.hidden = !name;

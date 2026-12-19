@@ -12,7 +12,7 @@
   const MOODS = { idle: "Idle", working: "Working", waiting: "Needs you", finished: "Done", error: "Error", no_backend: "No backend" };
   const STATE_WORDS = { working: "Working", waiting: "Needs you", finished: "Done", error: "Error" };
   // Each agent's logo; one that is missing (Devin, for now) just leaves the name.
-  const LOGOS = { "Claude Code": "claude", "Codex": "codex", "Devin": "devin" };
+  const LOGOS = { "Claude Code": "claude", "Codex": "codex", "Devin": "devin", "Antigravity": "antigravity" };
   function logoFor(agent) {
     const img = el("img", "logo");
     img.alt = "";

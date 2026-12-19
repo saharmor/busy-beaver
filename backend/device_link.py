@@ -216,7 +216,7 @@ def device_board(snapshot: dict) -> dict:
 
 
 TASK_CHOICE = "task:"  # a task card shown as a decision card on a lab-firmware beaver: its choice id starts with this
-TASK_AGENTS = ("claude", "codex", "devin")  # what a beaver's {"type": "task_agent", "agent": ...} may name
+TASK_AGENTS = ("claude", "codex", "devin", "antigravity")  # what a beaver's {"type": "task_agent", "agent": ...} may name
 
 
 def task_choice(card: dict | None, under: dict | None) -> dict:

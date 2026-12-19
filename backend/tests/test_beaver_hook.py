@@ -27,7 +27,8 @@ def hook(monkeypatch):
     return beaver_hook
 
 
-@pytest.mark.parametrize("kind", ["claude", "permission", "stop", "rewake", "codex", "codex-stop"])
+@pytest.mark.parametrize("kind", ["claude", "permission", "stop", "rewake", "codex", "codex-stop",
+                                  "antigravity", "antigravity-stop", "antigravity-permission"])
 def test_impostor_gets_only_a_nonce_for_every_hook(hook, monkeypatch, kind, capsys):
     lab = Mock()
     hello = io.BytesIO(b"0" * 64)
@@ -92,4 +93,11 @@ def test_tool_events_skip_ps_and_no_tty_is_harmless(hook, monkeypatch):
     monkeypatch.delenv("__CFBundleIdentifier", raising=False)
     monkeypatch.setenv("BEAVER_NOTIFY_PARENT", "123")
     assert json.loads(hook.with_terminal("codex", EVENT.encode()))["_beaver_term"] == {"app": "", "tty": ""}
+    assert ps.call_args.args[0][-1] == "123"
+    ps.reset_mock()
+    ag_tool = json.dumps({"hookEventName": "PostToolUse"}).encode()
+    assert hook.with_terminal("antigravity", ag_tool) == ag_tool
+    ps.assert_not_called()
+    ag_chat = json.dumps({"hookEventName": "PreInvocation"}).encode()
+    assert json.loads(hook.with_terminal("antigravity", ag_chat))["_beaver_term"] == {"app": "", "tty": ""}
     assert ps.call_args.args[0][-1] == "123"
