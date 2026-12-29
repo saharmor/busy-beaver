@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import time
+import unicodedata
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -36,6 +37,64 @@ LOCAL_COMMAND = ("<command-name>", "<command-message>", "<local-command-stdout>"
 RECENT_LOG_SECONDS = 30 * 60
 BACKGROUND_FALLBACK_SECONDS = 1800.0  # a turn left to background work is announced after this, if nothing came back
 QUIET_WORKING_SECONDS = 20.0  # a working session this quiet gets its transcript checked for a turn that ended
+
+
+def _same_form(folder: str) -> str:
+    """The folder with links resolved, in one spelling: a Mac opens Notes, notes and either form of an accent alike."""
+    return unicodedata.normalize("NFC", os.path.realpath(folder)).casefold()
+
+
+def skip_roots() -> list[str]:
+    """The folders in BEAVER_SKIP_DIRS. An entry that is not a full path is left out."""
+    names = [os.path.expanduser(name.strip()) for name in os.getenv("BEAVER_SKIP_DIRS", "").split(":")]
+    return [_same_form(name) for name in names if os.path.isabs(name)]
+
+
+def skipped(*folders: object) -> bool:
+    """Whether any of these folders is one you skip, or is below one."""
+    for folder in folders:
+        with suppress(ValueError):  # a null byte or half a character names no folder
+            if isinstance(folder, str) and folder and any(
+                    (_same_form(folder) + "/").startswith(root.rstrip("/") + "/") for root in skip_roots()):
+                return True
+    return False
+
+
+_CWD = re.compile(rb'"cwd":\s*("(?:[^"\\]|\\.)*")')
+_visits: dict[str, tuple[int, bool]] = {}  # transcript -> how far it was read, and whether it names a skipped folder
+
+
+def was_skipped(transcript: object) -> bool:
+    """Whether a Claude Code or Codex chat was ever in a folder you skip. Reads only what its transcript gained since."""
+    if not isinstance(transcript, (str, Path)) or not skip_roots():
+        return False
+    read, found = _visits.get(str(transcript), (0, False))
+    with suppress(OSError, ValueError):
+        size = os.path.getsize(transcript) if os.path.isfile(transcript) else read
+        if found or size == read:
+            return found
+        read = read if read < size else 0  # replaced by a shorter file
+        checked: dict[bytes, bool] = {}
+        with open(transcript, "rb") as file:
+            file.seek(read)
+            for line in file:
+                if not line.endswith(b"\n"):
+                    break  # half written: the next look reads it
+                read += len(line)
+                for name in _CWD.findall(line):
+                    if name not in checked:
+                        checked[name] = False
+                        with suppress(ValueError):  # a damaged line must not end the look
+                            checked[name] = skipped(json.loads(name))
+                    found = found or (checked[name] and any(map(_runs_in_skipped, records([line]))))
+        _visits[str(transcript)] = read, found
+    return found
+
+
+def _runs_in_skipped(entry: dict) -> bool:
+    """Whether the chat itself was there, and not just a folder one of its tools mentioned."""
+    payload = entry.get("payload") if entry.get("type") in ("session_meta", "turn_context") else None
+    return skipped(entry.get("cwd"), payload.get("cwd") if isinstance(payload, dict) else None)
 
 
 def held_open(paths: list[Path]) -> dict[Path, bool | None]:
@@ -329,6 +388,7 @@ class ClaudeHooks:
     def restore_paths(self, paths: object) -> None:
         if isinstance(paths, dict):
             self._paths.update({k: v for k, v in paths.items() if isinstance(k, str) and isinstance(v, str)})
+        self._watcher.hidden.update(f"claude:{sid}" for sid, path in self._paths.items() if was_skipped(path))
 
     def closed_sessions(self) -> dict[str, float]:
         cutoff = self._watcher.now() - RECENT_LOG_SECONDS
@@ -355,9 +415,13 @@ class ClaudeHooks:
         since = self._watcher.now() - RECENT_LOG_SECONDS
         previous = self._files
         self._files = await asyncio.to_thread(self._recent, since)
+        for path in await asyncio.to_thread(lambda files: [path for path in files if was_skipped(path)], self._files):
+            await self._watcher.hide("claude", path.stem)
         live = set()
         for path, (stamp, activity) in sorted(self._files.items(), key=lambda item: item[1][0][1], reverse=True):
             sid = path.stem  # Claude stores the root chat in <project>/<session_id>.jsonl
+            if f"claude:{sid}" in self._watcher.hidden:
+                continue
             if activity.headless or (self._owned and self._owned(sid)):
                 current = self._watcher.session("claude", sid)
                 if current and current.transcript_only:
@@ -827,7 +891,9 @@ class CodexSessions:
                 sid = info["id"]
                 if not sid or not info.get("meta_seen") or info.get("helper"):
                     continue
-                if self._owned and self._owned(sid):
+                if await asyncio.to_thread(was_skipped, path):
+                    await self._watcher.hide("codex", sid)
+                if f"codex:{sid}" in self._watcher.hidden or (self._owned and self._owned(sid)):
                     await self._watcher.remove("codex", sid)
                     continue
                 current = self._watcher.state_of("codex", sid)

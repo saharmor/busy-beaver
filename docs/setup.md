@@ -86,6 +86,11 @@ python3 scripts/install_codex_hooks.py
 
 All three installers support `--dry-run` and `--remove`.
 
+**Skip a project.** Set `BEAVER_SKIP_DIRS=~/notes:~/code/secret` in `backend/.env` and restart. The service
+prints the folders it skips. A chat that was ever there, or below, never shows, speaks or waits for the device, even
+after it moves elsewhere. Its hooks still run, but the service ignores them. Its tokens and agent time still count in the
+day's totals.
+
 **Desktop replies.** For automatic delivery to Claude Code in Cursor or the Codex app, install Xcode's
 command line tools. Grant the app running the service access in System Settings > Privacy & Security >
 Accessibility. If delivery fails, check the chat before pasting the copied reply.

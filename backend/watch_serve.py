@@ -66,7 +66,7 @@ from task_manager import CODEX_MODEL, Pinned, TaskManager, TaskSettings
 from watch import CARD_SECONDS, Suggestion, Watcher
 from watch_sources import (
     CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller,
-    has_background_work, question_in, yes_no,
+    has_background_work, question_in, skip_roots, skipped, was_skipped, yes_no,
 )
 
 log = logging.getLogger("beaver.watch")
@@ -573,7 +573,8 @@ def create_watch_app(
             state_file.parent.mkdir(parents=True, exist_ok=True)  # a fresh checkout has no run/ yet: the dam would not keep
             tmp = state_file.with_suffix(".tmp")
             tmp.write_text(json.dumps({"sessions": watcher.export(), "claude_paths": claude.paths(),
-                                       "claude_closed": claude.closed_sessions(), "focus": watcher.focus,
+                                       "claude_closed": claude.closed_sessions(),
+                                       "hidden": sorted(watcher.hidden), "focus": watcher.focus,
                                        "muted": watcher.muted, "chime_only": watcher.chime_only, "volume": watcher.volume,
                                        "day": watcher.export_day(), "beaver": mood.export()}))
             tmp.replace(state_file)
@@ -668,8 +669,10 @@ def create_watch_app(
     if state_file is not None and state_file.exists():
         try:
             saved = json.loads(state_file.read_text())
-            watcher.restore(saved.get("sessions"))
+            if skip_roots() and isinstance(saved.get("hidden"), list):
+                watcher.hidden.update(key for key in saved["hidden"] if isinstance(key, str))
             claude.restore_paths(saved.get("claude_paths"))
+            watcher.restore(saved.get("sessions"))
             claude.restore_closed(saved.get("claude_closed"))
             watcher.focus = False  # Focus left the control center (Dec 4): a saved one would have no way off
             watcher.muted = saved.get("muted") is True
@@ -953,7 +956,7 @@ def create_watch_app(
         proof = hmac.new(secret.encode(), b"hello:" + nonce.encode(), hashlib.sha256).hexdigest()
         return Response(proof, media_type="text/plain", headers=_NO_STORE)
 
-    async def hook_payload(request: Request) -> tuple[dict, str | None]:
+    async def hook_payload(request: Request, source: str) -> tuple[dict, str | None]:
         """The hook's JSON, and its nonce when it came signed. Signed calls never carry the secret itself."""
         try:  # refuse a huge body before reading it (Codex review, Dec 3: anyone on the Wi-Fi can call these routes)
             if int(request.headers.get("content-length") or 0) > _MAX_HOOK_BYTES:
@@ -972,7 +975,13 @@ def create_watch_app(
             payload = json.loads(body)
         except ValueError:
             raise HTTPException(400) from None
-        return (payload if isinstance(payload, dict) else {}), nonce
+        payload = payload if isinstance(payload, dict) else {}
+        sid = str(payload.get("session_id") or payload.get("thread-id") or "")
+        if skipped(payload.get("cwd")) or await asyncio.to_thread(was_skipped, payload.get("transcript_path")):
+            await watcher.hide(source, sid)
+        if f"{source}:{sid}" in watcher.hidden:
+            raise HTTPException(204)  # the hook prints nothing for any status but 200, so the agent just goes on
+        return payload, nonce
 
     # Routing hints live only for this run. A saved tty can belong to a different tab after a restart.
     terminals: dict[str, tuple[str, str]] = {}
@@ -995,7 +1004,7 @@ def create_watch_app(
 
     @app.post("/hook/claude")
     async def claude_hook(request: Request) -> dict:
-        payload, _ = await hook_payload(request)
+        payload, _ = await hook_payload(request, "claude")
         remember_terminal("claude", payload.get("session_id"), payload)
         await claude.handle(payload)
         # The session moved on (answered on the Mac, or ended): stop holding its permission request.
@@ -1015,6 +1024,14 @@ def create_watch_app(
         if waiter is not None and not waiter[0].done():
             waiter[0].set_result("")
 
+    def hidden_now(key: str) -> None:
+        source, _, sid = key.partition(":")
+        if source == "claude":
+            gate.drop_session(sid)
+            release_waiter(sid)
+
+    watcher.on_hide = hidden_now
+
     async def wake_chat(sid: str, text: str) -> bool:
         """Your words to a chat at rest through its waiting rewake hook. True only when the hook received them."""
         waiter = waiters.get(sid)
@@ -1030,7 +1047,7 @@ def create_watch_app(
     async def claude_wait_reply(request: Request) -> Response:
         """The rewake hook after a turn: held open until you send this chat words from the beaver (the body, which the
         hook prints so Claude Code wakes the chat with them), you type on the Mac, the chat ends, or an hour passes."""
-        payload, nonce = await hook_payload(request)
+        payload, nonce = await hook_payload(request, "claude")
         sid = payload.get("session_id")
         if not isinstance(sid, str) or not sid or payload.get("agent_id"):
             return Response(status_code=200)
@@ -1060,7 +1077,7 @@ def create_watch_app(
 
     @app.post("/hook/codex")
     async def codex_hook(request: Request) -> dict:
-        payload, _ = await hook_payload(request)
+        payload, _ = await hook_payload(request, "codex")
         remember_terminal("codex", payload.get("thread-id"), payload)
         await codex.handle(payload)
         return {"ok": True}
@@ -1071,7 +1088,7 @@ def create_watch_app(
 
         Empty means no decision, so Claude Code shows its normal permission dialog.
         """
-        payload, nonce = await hook_payload(request)
+        payload, nonce = await hook_payload(request, "claude")
         sid = payload.get("session_id")
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         near = gate.enabled and at_mac()
@@ -1705,7 +1722,7 @@ def create_watch_app(
     async def claude_stop(request: Request) -> Response:
         """Blocking Stop hook: a turn that ends on a question waits up to ANSWER_SECONDS for your spoken answer, which
         goes back to the same chat as {"decision": "block", "reason": ...}. Empty means the turn ends as usual."""
-        payload, nonce = await hook_payload(request)
+        payload, nonce = await hook_payload(request, "codex" if request.query_params.get("agent") == "codex" else "claude")
         question = question_in(payload.get("last_assistant_message"), context=True)
         sid = payload.get("session_id")
         if request.query_params.get("agent") == "codex":  # Codex's own Stop hook, in the same format as Claude's
@@ -2116,6 +2133,8 @@ def main() -> None:
         f"Devin: {'answers on' if devin_answers else 'read-only'}, {len(devin_exclude)} session(s) never tracked (DevinDash Bot).",
         flush=True,
     )
+    if os.getenv("BEAVER_SKIP_DIRS"):
+        print(f"Never shown: chats in {', '.join(skip_roots()) or 'no folder. BEAVER_SKIP_DIRS needs full paths'}.", flush=True)
     # DevinDash as a module: off by default (Dec 17: no food screens for someone who never connected Devin and DoorDash);
     # "live" uses the real Bot, still in dry run; "replay" (and the demo) simulates it with no Devin and no DoorDash.
     dash_mode = "replay" if args.demo else os.getenv("DEVINDASH", "off").lower()

@@ -151,6 +151,8 @@ class Watcher:
         # Waits you hid with Hide on the beaver: off the board, the counts and the reminders until the session does
         # something new (another request, or another state). Its source still reads it as waiting (Dec 10).
         self._aside: dict[str, Session] = {}
+        self.hidden: set[str] = set()  # chats that were in a folder you skip: they never show again
+        self.on_hide: Callable[[str], None] = lambda key: None  # lets go of what holds that chat's agent
         self._wait_seq = int(clock())  # never the same numbers after a restart: an old touch matches nothing
         self._suggest = suggest
         self._triage = triage
@@ -292,14 +294,14 @@ class Watcher:
         return [asdict(s) for s in self._sessions.values() if s.source in sources and not s.transcript_only]
 
     def restore(self, items: object) -> None:
-        """Sessions saved by `export` before a restart, minus those that would have expired meanwhile."""
+        """Sessions saved by `export` before a restart, minus those hidden or that would have expired meanwhile."""
         now = self._clock()
         for item in items if isinstance(items, list) else []:
             try:
                 session = Session(**item)
             except TypeError:
                 continue
-            if session.state not in STATES or now - session.seen > self._stale_ttl or (
+            if session.key in self.hidden or session.state not in STATES or now - session.seen > self._stale_ttl or (
                     session.state == "finished" and now - session.since > self._finished_for(session)):
                 continue
             self._sessions.setdefault(session.key, session)
@@ -387,6 +389,8 @@ class Watcher:
         if state not in STATES:
             raise ValueError(f"unknown state {state!r}")
         key, now = f"{source}:{sid}", self._clock()
+        if key in self.hidden:
+            return None
         aside = self._aside.get(key)
         if aside is not None:
             if state == aside.state and not fresh:  # still the wait you hid: kept up to date, out of sight
@@ -535,6 +539,19 @@ class Watcher:
 
     async def publish(self) -> None:
         await self._on_state(self.snapshot())
+
+    async def hide(self, source: str, sid: str) -> None:
+        """For good, whatever its source says from now on."""
+        key = f"{source}:{sid}"
+        if key in self.hidden:
+            return
+        self.hidden.add(key)
+        self.on_hide(key)
+        self._last_said = None  # "repeat" may be about it
+        await self.remove(source, sid)
+        if self.card_up(key):
+            await self._next_card(self._card["id"])
+        await self.publish()  # saves the id, also when it had no row
 
     async def remove(self, source: str, sid: str) -> None:
         self._aside.pop(f"{source}:{sid}", None)
