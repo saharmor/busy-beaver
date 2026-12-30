@@ -3,6 +3,7 @@
 
     beaver_hook.py claude      < event.json    Claude Code hook event (fire and forget)
     beaver_hook.py codex JSON                  Codex notify payload, passed as an argument
+    beaver_hook.py omp         < event.json    omp extension event (fire and forget)
     beaver_hook.py permission  < event.json    blocking PermissionRequest: prints the lab's decision for Claude Code,
                                                only when the lab signed that answer with the same secret
     beaver_hook.py rewake      < event.json    background Stop hook (asyncRewake): waits up to an hour for words you
@@ -27,7 +28,8 @@ from contextlib import closing
 from pathlib import Path
 
 LAB = Path(__file__).resolve().parents[1]
-ROUTES = {"claude": ("/hook/claude", 1.5), "codex": ("/hook/codex", 1.5), "permission": ("/hook/claude/permission", 115),
+ROUTES = {"claude": ("/hook/claude", 1.5), "codex": ("/hook/codex", 1.5), "omp": ("/hook/omp", 1.5),
+          "permission": ("/hook/claude/permission", 115),
           "stop": ("/hook/claude/stop", 85), "codex-stop": ("/hook/claude/stop?agent=codex", 85),
           "rewake": ("/hook/claude/wait-reply", 3550)}
 
@@ -122,7 +124,7 @@ def headless_claude() -> bool:
 
 def with_terminal(kind: str, body: bytes) -> bytes:
     """Only look up a terminal on chat events. Tool calls keep their original body."""
-    if kind not in ("claude", "stop", "codex", "codex-stop"):
+    if kind not in ("claude", "stop", "codex", "codex-stop", "omp"):
         return body
     try:
         payload = json.loads(body)

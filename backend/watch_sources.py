@@ -918,6 +918,41 @@ class CodexSessions:
         )
 
 
+class OmpHooks:
+    """omp's events, sent by scripts/omp_extension.ts under Claude Code's event names."""
+
+    def __init__(self, watcher: Watcher):
+        self._watcher = watcher
+
+    async def handle(self, payload: dict) -> None:
+        event, sid = payload.get("hook_event_name"), payload.get("session_id")
+        if not isinstance(sid, str) or not sid:
+            return
+        if event == "SessionEnd":
+            return await self._watcher.remove("omp", sid)
+        message, detail, quiet = "", "", False
+        if event in ("UserPromptSubmit", "PostToolUse"):
+            state = "working"
+        elif event == "PermissionRequest":
+            tool = payload.get("tool_name") or "a tool"
+            state, detail = "waiting", "Question in omp" if tool == "ask" else f"Approve {tool}"[:80]
+        elif event == "Stop" and payload.get("stop_reason") == "aborted":
+            state, detail, quiet = "finished", "Interrupted", True  # you pressed Esc: no news to you
+        elif event == "Stop" and payload.get("stop_reason") == "error":
+            state = "error"
+        elif event == "Stop":
+            message = payload.get("last_assistant_message")
+            detail = question_in(message, context=True)
+            state = "waiting" if detail else "finished"
+        else:
+            return
+        cwd, title = (value if isinstance(value, str) else "" for value in (payload.get("cwd"), payload.get("title")))
+        repo = os.path.basename(cwd.rstrip("/"))
+        await self._watcher.update("omp", sid, name=" ".join(title.split())[:TITLE_CHARS] or repo or "a session",
+                                   state=state, detail=detail, tag=make_tag(repo), repo=repo, quiet=quiet,
+                                   fresh=event in ("PermissionRequest", "Stop"), message=message)
+
+
 class CodexNotify:
     """Codex's `notify` command (scripts/codex_notify.sh) reports each finished turn here.
 

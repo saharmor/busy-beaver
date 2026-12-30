@@ -65,7 +65,7 @@ from targets import load_targets
 from task_manager import CODEX_MODEL, Pinned, TaskManager, TaskSettings
 from watch import CARD_SECONDS, Suggestion, Watcher
 from watch_sources import (
-    CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller,
+    CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller, OmpHooks,
     has_background_work, question_in, yes_no,
 )
 
@@ -664,6 +664,7 @@ def create_watch_app(
                          owned=(lambda sid: task_manager.owns_claude(sid)) if tasks is not None else None)
     codex_files = CodexSessions(watcher, codex_sessions, codex_index, clock=clock,
                                 owned=(lambda thread: task_manager.owns_thread(thread)) if tasks is not None else None)
+    omp = OmpHooks(watcher)
     codex = CodexNotify(watcher, codex_index, sessions=codex_files if codex_sessions else None)
     if state_file is not None and state_file.exists():
         try:
@@ -1065,6 +1066,13 @@ def create_watch_app(
         await codex.handle(payload)
         return {"ok": True}
 
+    @app.post("/hook/omp")
+    async def omp_hook(request: Request) -> dict:
+        payload, _ = await hook_payload(request)
+        remember_terminal("omp", payload.get("session_id"), payload)
+        await omp.handle(payload)
+        return {"ok": True}
+
     @app.post("/hook/claude/permission")
     async def claude_permission(request: Request) -> Response:
         """Blocking PermissionRequest hook: the body is the hook's own output for Claude Code.
@@ -1259,6 +1267,8 @@ def create_watch_app(
                 url = f"{EDITOR_SCHEME}://anthropic.claude-code/open?session={sid}"
             elif bundle:
                 return await open_terminal(bundle, tty)
+        elif source == "omp" and bundle:
+            return await open_terminal(bundle, tty)
         elif source == "codex":
             if bundle and bundle != "com.openai.codex":
                 return await open_terminal(bundle, tty)
@@ -1371,7 +1381,7 @@ def create_watch_app(
         if session is None:
             await watcher.say("That chat is unavailable. Nothing sent.")
             return
-        agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin"}.get(source, "the agent")
+        agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin", "omp": "omp"}.get(source, "the agent")
         sent = await review_draft(sid, text, agent, session.name, key=key)
         if sent:
             await deliver_text(key, sent)

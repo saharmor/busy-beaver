@@ -16,6 +16,7 @@
 #   ./run.sh e2e-food   DevinDash's food options as buttons: stand-in beaver and stand-in DevinDash (fixtures, no keys)
 #   ./run.sh e2e-dash   DevinDash as a module, with the repo's server in replay mode (uses OPENAI_API_KEY)
 #   ./run.sh e2e-tasks  voice tasks on the emulated device: card, hold, run, fix commit, easy yes (fake CLIs only)
+#   ./run.sh e2e-omp    the omp extension in the real omp (must be installed) with a stand-in model: no keys, no cost
 # Python: python3 from the PATH (activate backend/.venv first), or the one BEAVER_PYTHON names.
 # The e2e checks also need Playwright's Chromium: python3 -m playwright install chromium.
 # Voice tasks are off unless BEAVER_TASKS=true and targets.json exists (copy targets.example.json); BEAVER_EASY_YES=true
@@ -45,6 +46,7 @@ if [[ "${1:-}" == "e2e-board" ]]; then exec "$PY" "$ROOT/e2e/board_check.py"; fi
 if [[ "${1:-}" == "e2e-v1" ]]; then exec "$PY" "$ROOT/e2e/v1_check.py"; fi
 if [[ "${1:-}" == "e2e-food" ]]; then exec "$PY" "$ROOT/e2e/food_options_check.py"; fi
 if [[ "${1:-}" == "e2e-dash" ]]; then exec "$PY" "$ROOT/e2e/devindash_check.py"; fi
+if [[ "${1:-}" == "e2e-omp" ]]; then exec "$PY" "$ROOT/e2e/omp_check.py"; fi
 if [[ "${1:-}" == "e2e-tasks" ]]; then exec "$PY" "$ROOT/e2e/tasks_check.py"; fi
 if [[ "${1:-}" == "desktop" || "${1:-}" == "window" ]]; then
   WINDOW="$ROOT/scripts/beaver_desktop"

@@ -84,7 +84,19 @@ python3 scripts/install_codex_notify.py
 python3 scripts/install_codex_hooks.py
 ```
 
-All three installers support `--dry-run` and `--remove`.
+**omp.** Install the extension for every project, or add `--project ~/code/app` for only that one. With `--project`,
+keep the new file out of git, since it holds a path on your Mac: ignore the folder `.omp/extensions/`. omp does not load
+a file that git ignores by its own name.
+
+```sh
+python3 scripts/install_omp_extension.py
+```
+
+The device shows when an [omp](https://github.com/can1357/oh-my-pi) chat works, finishes, fails, asks a question or waits
+for a tool approval. Answer in omp itself. Plan reviews, headless runs and subagents are not shown. Start a new omp chat
+to load it. `./run.sh e2e-omp` checks it against your omp version.
+
+All four installers support `--dry-run` and `--remove`.
 
 **Desktop replies.** For automatic delivery to Claude Code in Cursor or the Codex app, install Xcode's
 command line tools. Grant the app running the service access in System Settings > Privacy & Security >
