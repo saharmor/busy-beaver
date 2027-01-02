@@ -33,7 +33,7 @@ SPOKEN_TASK_WORDS = 20
 DEVIN_ACUS = 2  # the most one voice task may spend; the readback says it
 NOTHING = "Nothing started."
 HOLD_TO_START = " Hold to start."  # the readback's end; the beaver's card leaves it out (its button says Start)
-AGENTS = {"claude": "Claude", "codex": "Codex", "devin": "Devin"}  # id -> the name the beaver says
+AGENTS = {"claude": "Claude", "codex": "Codex", "devin": "Devin", "antigravity": "Antigravity"}  # id -> the name the beaver says
 MODES = ("investigate", "report", "fix")
 
 _STARTER = re.compile(r"^\W*(?:new\s+task|task\s+for|dispatch)\b", re.I)
@@ -50,7 +50,8 @@ def _phrases(pairs) -> list[tuple[tuple[str, ...], object]]:
 
 # "Cloud" is how speech to text often hears "Claude".
 _AGENT_WORDS = _phrases([("claude code", "claude"), ("claude", "claude"), ("cloud code", "claude"),
-                         ("cloud", "claude"), ("codex", "codex"), ("devin", "devin")])
+                         ("cloud", "claude"), ("codex", "codex"), ("devin", "devin"),
+                         ("antigravity", "antigravity"), ("anti gravity", "antigravity"), ("agy", "antigravity")])
 _VERBS = _phrases([("investigate", "investigate"), ("look into", "investigate"), ("check", "investigate"),
                    ("find out", "investigate"), ("why", "investigate"), ("report", "report"), ("write up", "report"),
                    ("summarize", "report"), ("audit", "report"), ("fix", "fix"), ("patch", "fix"), ("repair", "fix")])
@@ -261,7 +262,7 @@ _SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["agent", "mode", "repo", "task", "title", "unclear"],
     "properties": {
-        "agent": {"type": "string", "enum": ["claude", "codex", "devin", ""]},
+        "agent": {"type": "string", "enum": ["claude", "codex", "devin", "antigravity", ""]},
         "mode": {"type": "string", "enum": ["investigate", "report", "fix", ""]},
         "repo": {"type": "string"}, "task": {"type": "string"}, "title": {"type": "string"},
         "unclear": {"type": "boolean"},
@@ -273,7 +274,7 @@ def _prompt(targets: list[Target]) -> str:
     known = "; ".join(f"{t.alias} (also heard as {', '.join(t.spoken)})" for t in targets)
     return (
         "A developer gives a coding agent a task by voice. Read it into JSON. "
-        "agent: 'claude' (also heard as Claude Code or Cloud), 'codex' or 'devin' when they name one, else ''. "
+        "agent: 'claude' (also heard as Claude Code or Cloud), 'codex', 'devin', or 'antigravity' (also heard as agy) when they name one, else ''. "
         "mode: 'investigate' (investigate, look into, check, find out, why), 'report' (report, write up, summarize, "
         "audit), 'fix' only when they say fix, patch or repair, else ''. "
         f"repo: the repo they name, as they said it, else ''. Known repos: {known}. "

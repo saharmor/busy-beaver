@@ -65,7 +65,7 @@ from targets import load_targets
 from task_manager import CODEX_MODEL, Pinned, TaskManager, TaskSettings
 from watch import CARD_SECONDS, Suggestion, Watcher
 from watch_sources import (
-    CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller,
+    AntigravityHooks, CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller,
     has_background_work, question_in, yes_no,
 )
 
@@ -463,6 +463,7 @@ def create_watch_app(
     orders_test: bool = True, doordash_file: Path | None = None, beaver: BeaverMood | None = None,
     screen_locked=None, suggester: ReplySuggester | None = None, triage: bool = True,
     approvals_beyond: bool = False, tasks_beyond: bool = False,
+    antigravity_root: Path | None = None, antigravity_cli: str | Path | None = None,
 ) -> FastAPI:
     """`agent_day`: an agent_day.AgentDay, so today's agent time and tokens come from the agents' logs (main passes one).
     `tasks`: voice tasks (task_manager.py), off when None.
@@ -572,10 +573,10 @@ def create_watch_app(
         try:
             state_file.parent.mkdir(parents=True, exist_ok=True)  # a fresh checkout has no run/ yet: the dam would not keep
             tmp = state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"sessions": watcher.export(), "claude_paths": claude.paths(),
-                                       "claude_closed": claude.closed_sessions(), "focus": watcher.focus,
-                                       "muted": watcher.muted, "chime_only": watcher.chime_only, "volume": watcher.volume,
-                                       "day": watcher.export_day(), "beaver": mood.export()}))
+            tmp.write_text(json.dumps({"sessions": watcher.export(("claude", "antigravity")), "claude_paths": claude.paths(),
+                                       "claude_closed": claude.closed_sessions(), "antigravity_paths": antigravity.paths(),
+                                       "focus": watcher.focus, "muted": watcher.muted, "chime_only": watcher.chime_only,
+                                       "volume": watcher.volume, "day": watcher.export_day(), "beaver": mood.export()}))
             tmp.replace(state_file)
         except OSError as exc:
             log.warning("could not save sessions (%s)", type(exc).__name__)
@@ -652,7 +653,7 @@ def create_watch_app(
 
     async def suggest(agent: str, name: str, message: str) -> Suggestion | None:
         # Dec 15: triage shares this call. Keep read-only turns on this Mac and let them alert as usual.
-        if agent in ("Claude Code", "Codex") or (agent == "Devin" and devin_answers):
+        if agent in ("Claude Code", "Codex", "Antigravity") or (agent == "Devin" and devin_answers):
             return await suggester.suggest(agent, name, message)
         return None
 
@@ -665,12 +666,15 @@ def create_watch_app(
     codex_files = CodexSessions(watcher, codex_sessions, codex_index, clock=clock,
                                 owned=(lambda thread: task_manager.owns_thread(thread)) if tasks is not None else None)
     codex = CodexNotify(watcher, codex_index, sessions=codex_files if codex_sessions else None)
+    antigravity = AntigravityHooks(watcher, antigravity_root,
+                                   owned=(lambda sid: task_manager.owns_antigravity(sid)) if tasks is not None else None)
     if state_file is not None and state_file.exists():
         try:
             saved = json.loads(state_file.read_text())
             watcher.restore(saved.get("sessions"))
             claude.restore_paths(saved.get("claude_paths"))
             claude.restore_closed(saved.get("claude_closed"))
+            antigravity.restore_paths(saved.get("antigravity_paths"))
             watcher.focus = False  # Focus left the control center (Dec 4): a saved one would have no way off
             watcher.muted = saved.get("muted") is True
             watcher.chime_only = saved.get("chime_only") is True and not watcher.muted
@@ -779,6 +783,8 @@ def create_watch_app(
                 await claude.reconcile()  # Esc in Claude Code sends no Stop: the transcript says the turn ended
                 await claude.poll()  # local chats whose hooks have not reported
                 await codex_files.poll()  # Codex turns starting and ending, from its own session files
+                await antigravity.reconcile()
+                await antigravity.poll()
                 if usage.changed():  # the bridge wrote a new reading
                     await on_state(watcher.snapshot())
                     for line in usage.warnings():
@@ -936,7 +942,7 @@ def create_watch_app(
     # Agent logos for the card: the icons of the agents' own Mac apps (web/logos). Only known names are served.
     @app.get("/logos/{name}.png")
     async def logo(name: str) -> FileResponse:
-        if name not in ("claude", "codex", "openai", "devin"):
+        if name not in ("claude", "codex", "openai", "devin", "antigravity"):
             raise HTTPException(404)
         return static(WEB / "logos" / f"{name}.png")
 
@@ -1065,6 +1071,95 @@ def create_watch_app(
         await codex.handle(payload)
         return {"ok": True}
 
+    @app.post("/hook/antigravity")
+    async def antigravity_hook(request: Request) -> dict:
+        payload, _ = await hook_payload(request)
+        sid = payload.get("conversationId")
+        remember_terminal("antigravity", sid, payload)
+        await antigravity.handle(payload)
+        if payload.get("hookEventName") in ("PreInvocation", "PostToolUse", "Stop") and isinstance(sid, str):
+            gate.drop_session(sid)
+        return {"ok": True}
+
+    @app.post("/hook/antigravity/permission")
+    async def antigravity_permission(request: Request) -> Response:
+        """Blocking PreToolUse hook for Antigravity CLI: gates run_command (or other matched tools) through the
+        Busy Beaver Approvals gate, returning signed {"decision": "allow"|"deny"|"ask"}."""
+        payload, nonce = await hook_payload(request)
+        sid = payload.get("conversationId")
+        remember_terminal("antigravity", sid, payload)
+        tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+        raw_tool = tool_call.get("name")
+        raw_args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+        near = gate.enabled and at_mac()
+        if not gate.enabled or not isinstance(sid, str) or not sid or (near and not device.has_boards()):
+            await antigravity.handle(payload)
+            return Response(status_code=200)
+        # Map Antigravity tool calls -> Claude equivalents so Approvals' spoken/screen safety rules apply identically.
+        if raw_tool == "run_command" and isinstance(raw_args.get("CommandLine"), str):
+            tool_name, tool_input = "Bash", {"command": raw_args["CommandLine"]}
+        elif raw_tool in ("write_file", "write_to_file"):
+            tool_name = "Write"
+            tool_input = {
+                "file_path": raw_args.get("Path") or raw_args.get("TargetFile") or "",
+                "content": raw_args.get("Content") or raw_args.get("CodeContent") or "",
+            }
+        elif raw_tool in ("edit_file", "replace_file_content", "multi_replace_file_content"):
+            tool_name = "Edit"
+            raw_edits = raw_args.get("Edits") or raw_args.get("ReplacementChunks")
+            if isinstance(raw_edits, list):
+                edits = [{"old_string": str(e.get("Target") or e.get("TargetContent") or ""),
+                          "new_string": str(e.get("Replacement") or e.get("ReplacementContent") or "")}
+                         for e in raw_edits if isinstance(e, dict)]
+                tool_input = {"file_path": raw_args.get("Path") or raw_args.get("TargetFile") or "", "edits": edits}
+            else:
+                tool_input = {
+                    "file_path": raw_args.get("Path") or raw_args.get("TargetFile") or "",
+                    "old_string": str(raw_args.get("Target") or raw_args.get("TargetContent") or ""),
+                    "new_string": str(raw_args.get("Replacement") or raw_args.get("ReplacementContent") or ""),
+                }
+        else:
+            tool_name, tool_input = raw_tool, raw_args
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        pending = gate.open(sid, tool_name, tool_input, cwd, wait=AT_MAC_CARD_SECONDS if near else None)
+        try:
+            if task_manager is not None:
+                await task_manager.permission_arrived()
+            await antigravity.handle(payload, ask=pending.what, voice_ok=pending.voice_ok)
+        except Exception:
+            log.exception("could not announce an Antigravity permission request; the Mac answers it")
+            gate.discard(pending)
+            return Response(status_code=200)
+        if not watcher.chime_only and watcher.card_up(f"antigravity:{sid}"):
+            device.mark_heard(pending.id)
+        card = asyncio.create_task(permission_card(sid, pending, source="antigravity", agent="Antigravity"))
+        try:
+            decision = await gate.wait(pending)
+        finally:
+            card.cancel()
+        if decision in ("allow", "deny") and await request.is_disconnected():
+            log.warning("antigravity approval %s came after its hook had gone", pending.id)
+            await watcher.say("Too late. Answer it on your Mac.", True)
+            return Response(status_code=200)
+        log.info("antigravity approval %s: %s (%s)", pending.id, decision, pending.what)
+        if task_manager is not None:
+            await task_manager.offer()
+        if decision == "ask":
+            if pending.timed_out and pending.wait is None:
+                notice = asyncio.create_task(time_ran_out(sid, card))
+                background.add(notice)
+                notice.add_done_callback(background.discard)
+            await antigravity.set_detail(sid, "No answer here. It is waiting on your Mac.")
+            return Response(status_code=200)
+        result: dict = {"decision": decision}
+        if decision == "deny":
+            result["reason"] = "The user denied this from the Busy Beaver."
+        body = json.dumps(result).encode()
+        headers = {}
+        if nonce:
+            headers["X-Beaver-Sig"] = hmac.new(secret.encode(), b"response:" + nonce.encode() + body, hashlib.sha256).hexdigest()
+        return Response(content=body, media_type="application/json", headers=headers)
+
     @app.post("/hook/claude/permission")
     async def claude_permission(request: Request) -> Response:
         """Blocking PermissionRequest hook: the body is the hook's own output for Claude Code.
@@ -1161,13 +1256,13 @@ def create_watch_app(
 
     answers: dict[str, asyncio.Future] = {}  # session id -> your spoken answer, while its Stop hook waits
 
-    async def permission_card(sid: str, pending) -> None:
+    async def permission_card(sid: str, pending, *, source: str = "claude", agent: str = "Claude Code") -> None:
         """A held permission request on the beaver's screen. Yes and No when the card shows the whole request (a short
         command, an edit in the chat's folder: what a spoken yes may approve too); only No otherwise, since a touch
         cannot approve what the screen does not show. Approving those stays on the Mac."""
         if not device.has_boards():  # the repo's firmware draws no cards: voice and the Mac, as before
             return
-        name = watcher.names("claude").get(sid, "a chat")
+        name = watcher.names(source).get(sid, "a chat")
         # One experience for every request (Dec 4): Yes and No, with the whole request on the screen. A long one
         # (an edit and its change) pages four lines at a time and Yes shows once its last page was seen. Only what is
         # longer than the beaver pages through stays on the Mac.
@@ -1188,9 +1283,9 @@ def create_watch_app(
             left = expires_at - time.time()
             if left <= 1:
                 return
-            said = await ask_on_device(f"perm:{pending.id}", question, labels, left, name=name,
+            said = await ask_on_device(f"perm:{pending.id}", question, labels, left, agent=agent, name=name,
                                        still=lambda: not pending.future.done(), review=False, limit=SCREEN_CHARS + 20,
-                                       extra={"other": False, "expires_at": expires_at}, key=f"claude:{sid}")
+                                       extra={"other": False, "expires_at": expires_at}, key=f"{source}:{sid}")
             if isinstance(said, Spoken):  # a yes or no to a permission is a touch, never a guess at your words
                 await watcher.say("Tap Yes or No on the screen." if showable else "Tap No, or answer it on your Mac.")
                 continue
@@ -1264,6 +1359,9 @@ def create_watch_app(
                 return await open_terminal(bundle, tty)
             if re.fullmatch(r"[0-9a-f-]{36}", sid):
                 url = f"codex://threads/{sid}"
+        elif source == "antigravity":
+            if bundle:
+                return await open_terminal(bundle, tty)
         elif source == "devin" and devin_pages is not None:
             # Devin waits on you: its session page in your browser (Sahar, Dec 15). Opening a sleeping session wakes it.
             url = devin_pages.get(sid) or (f"https://app.devin.ai/sessions/{sid.removeprefix('devin-')}"
@@ -1371,7 +1469,7 @@ def create_watch_app(
         if session is None:
             await watcher.say("That chat is unavailable. Nothing sent.")
             return
-        agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin"}.get(source, "the agent")
+        agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin", "antigravity": "Antigravity"}.get(source, "the agent")
         sent = await review_draft(sid, text, agent, session.name, key=key)
         if sent:
             await deliver_text(key, sent)
@@ -1421,6 +1519,12 @@ def create_watch_app(
                 log.exception("could not send to Devin")
                 await watcher.say("I could not reach Devin. Nothing was sent.", True)
             return
+        if source == "antigravity" and antigravity_cli and re.fullmatch(r"[0-9a-f-]{36}", sid):
+            if still is not None and not still():
+                await watcher.say("That reply is out of date. Nothing was sent.")
+                return
+            await antigravity_cli_delivery(sid, text)
+            return
         if not DESKTOP:
             await watcher.say("Copied. Paste it in the chat with Command V, then Enter.")
             return
@@ -1429,6 +1533,52 @@ def create_watch_app(
                 await watcher.say("That reply is out of date. Nothing was sent.")
                 return
             await desktop_delivery(key, source, sid, text)
+
+    async def antigravity_cli_delivery(sid: str, text: str) -> None:
+        """Resume an idle Antigravity conversation directly via `agy --conversation <id> -p=...`."""
+        name = watcher.names("antigravity").get(sid, "Antigravity")
+        await watcher.update("antigravity", sid, name=name, state="working", detail="", quiet=True)
+        await watcher.say(f"Sent to Antigravity on {name}.")
+
+        async def run_followup() -> None:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    str(antigravity_cli), "--conversation", sid, "--output-format", "stream-json",
+                    "--disable-slash-commands", f"-p={text}",
+                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), 600)
+            except asyncio.TimeoutError:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await watcher.update("antigravity", sid, name=name, state="error", detail="Follow-up timed out")
+                return
+            except Exception:
+                log.exception("could not resume Antigravity %s", sid[:8])
+                await watcher.update("antigravity", sid, name=name, state="error", detail="Could not reach agy")
+                return
+            result = None
+            for line in stdout.decode(errors="replace").splitlines():
+                try:
+                    evt = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(evt, dict) and evt.get("event") == "result" and isinstance(evt.get("result"), dict):
+                    result = evt["result"]
+            if proc.returncode == 0 and result and result.get("status") == "SUCCESS":
+                reply = str(result.get("response") or "").strip()
+                q = question_in(reply, context=True)
+                if q:
+                    await watcher.update("antigravity", sid, name=name, state="waiting", detail=q, fresh=True, message=reply)
+                else:
+                    await watcher.update("antigravity", sid, name=name, state="finished", detail="", message=reply)
+            else:
+                err = str((result or {}).get("error") or stderr.decode(errors="replace").strip() or "Follow-up failed")
+                await watcher.update("antigravity", sid, name=name, state="error", detail=err[:120])
+
+        task = asyncio.create_task(run_followup())
+        background.add(task)
+        task.add_done_callback(background.discard)
 
     desktop_lock = asyncio.Lock()
 
@@ -1681,6 +1831,8 @@ def create_watch_app(
                 await claude.set_detail(sid, question)
             elif agent == "Codex" and watcher.state_of("codex", sid) == "waiting":
                 await watcher.update("codex", sid, name=name, state="waiting", detail=question)
+            elif agent == "Antigravity" and watcher.state_of("antigravity", sid) == "waiting":
+                await antigravity.set_detail(sid, question)
             return None
         finally:
             choices.pop(card_id, None)
@@ -1752,6 +1904,40 @@ def create_watch_app(
         if nonce:  # the hook prints only an answer signed for its own nonce
             headers["X-Beaver-Sig"] = hmac.new(secret.encode(), b"response:" + nonce.encode() + body, hashlib.sha256).hexdigest()
         return Response(content=body, media_type="application/json", headers=headers)
+
+    def signed_antigravity_continue(nonce: str | None, text: str) -> Response:
+        """Antigravity Stop hook output: strict protojson {"decision": "continue", "reason": ...}."""
+        body = json.dumps({"decision": "continue", "reason": text}).encode()
+        headers = {}
+        if nonce:
+            headers["X-Beaver-Sig"] = hmac.new(secret.encode(), b"response:" + nonce.encode() + body, hashlib.sha256).hexdigest()
+        return Response(content=body, media_type="application/json", headers=headers)
+
+    @app.post("/hook/antigravity/stop")
+    async def antigravity_stop(request: Request) -> Response:
+        """Blocking Stop hook for Antigravity CLI: waits up to ANSWER_SECONDS for your answer when a turn ends
+        on a question, returning {"decision": "continue", "reason": ...} so the same session continues."""
+        payload, nonce = await hook_payload(request)
+        sid = payload.get("conversationId")
+        remember_terminal("antigravity", sid, payload)
+        last_message = await antigravity.last_message(payload)
+        question = question_in(last_message, context=True)
+        readable = bool(question) and question != EYES
+        wait = await antigravity.handle({**payload, "_beaver_choice": readable, "_beaver_message": last_message})
+        if not isinstance(sid, str) or not sid or not readable or watcher.state_of("antigravity", sid) != "waiting":
+            return Response(status_code=200)
+        name = watcher.names("antigravity").get(sid, "Antigravity")
+        labels, extra = answer_buttons(question)
+        text = await ask_on_device(sid, question, labels, ANSWER_SECONDS, agent="Antigravity", name=name, extra=extra,
+                                   wait=wait, still=lambda: same_wait("antigravity", sid, wait), key=f"antigravity:{sid}")
+        if text is None:
+            return Response(status_code=200)
+        if await hook_gone(request, f"antigravity:{sid}", text):
+            await antigravity.set_detail(sid, question)
+            return Response(status_code=200)
+        log.info("answered antigravity %s from the beaver", sid[:8])
+        await watcher.update("antigravity", sid, name=name, state="working", quiet=True)
+        return signed_antigravity_continue(nonce, text)
 
     @app.get("/tts/{filename}")
     async def tts(filename: str, request: Request, token: str = "") -> FileResponse:
@@ -2000,7 +2186,9 @@ def task_settings(host: str, *, allow_dispatch: bool, devin_answers: bool) -> Ta
     claude = Pinned.at(found, cli_version(Path(found)) if found else "")
     codex_path = codex_cli()
     codex = Pinned.at(codex_path, cli_version(codex_path))
-    for name, pinned in (("Claude Code", claude), ("Codex", codex)):
+    agy_found = shutil.which("agy")
+    antigravity = Pinned.at(agy_found, cli_version(Path(agy_found)) if agy_found else "")
+    for name, pinned in (("Claude Code", claude), ("Codex", codex), ("Antigravity", antigravity)):
         log.info("tasks: %s %s", name, f"{pinned.path} {pinned.version}" if pinned else "not found")
     model = None
     if os.getenv("OPENAI_API_KEY"):
@@ -2011,8 +2199,8 @@ def task_settings(host: str, *, allow_dispatch: bool, devin_answers: bool) -> Ta
           flush=True)
     return TaskSettings(
         run_dir=Path(os.getenv("BEAVER_RUN_DIR", LAB / "run")), targets=targets, default_alias=default, claude=claude,
-        codex=codex, codex_model=os.getenv("BEAVER_CODEX_MODEL", CODEX_MODEL), model=model, easy_yes=easy_yes,
-        allow_devin=allow_dispatch, devin_answers=devin_answers,
+        codex=codex, antigravity=antigravity, codex_model=os.getenv("BEAVER_CODEX_MODEL", CODEX_MODEL), model=model,
+        easy_yes=easy_yes, allow_devin=allow_dispatch, devin_answers=devin_answers,
     )
 
 
@@ -2107,7 +2295,7 @@ def main() -> None:
     logging.basicConfig()
     log.setLevel(logging.INFO)
     tasks = task_settings(host, allow_dispatch=allow_dispatch, devin_answers=devin_answers)
-    sources = "Claude Code hooks and transcripts, Codex notify and rollouts" + (
+    sources = "Claude Code hooks and transcripts, Codex notify and rollouts, Antigravity hooks" + (
         ", Devin demo" if args.demo else ", Devin" if devin_client else "")
     print(
         f"Watcher  http://{host}:{port}/   Device  http://{host}:{port}/device   (./run.sh open adds the token)\n"
@@ -2133,8 +2321,11 @@ def main() -> None:
         triage=os.getenv("BEAVER_TRIAGE", "true").strip().lower() != "false",
         state_file=Path(os.getenv("BEAVER_RUN_DIR", LAB / "run")) / "sessions.json",
         transcripts=transcripts, codex_sessions=codex_home / "sessions", codex_index=codex_home / "session_index.jsonl",
+        antigravity_root=Path.home() / ".gemini", antigravity_cli=shutil.which("agy"),
         smart_silence=os.getenv("BEAVER_SMART_SILENCE", "true").lower() != "false", idle_seconds=mac_idle_seconds,
-        codex_limits=CodexLimits(codex_cli()), agent_day=AgentDay(transcripts, codex_home / "sessions"), tasks=tasks,
+        codex_limits=CodexLimits(codex_cli()),
+        agent_day=AgentDay(transcripts, codex_home / "sessions", antigravity_root=Path.home() / ".gemini"),
+        tasks=tasks,
         # v1 (Dec 1): no GitHub screens; BEAVER_V1=false brings Queue, The dam, Today and Night back.
         v1=V1, refresh_usage=True, github=GitHubWatch() if shutil.which("gh") and not V1 else None,
         orders_file=Path(os.getenv("BEAVER_RUN_DIR", LAB / "run")) / "orders.jsonl",

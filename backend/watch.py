@@ -21,7 +21,7 @@ REMINDER_SECONDS = 300.0  # the one spoken reminder for a session that still wai
 SPEAK_MILESTONES = False  # the hourly "N hours of agent work" lines (off in v1)
 REPEAT_WINDOW = 120.0
 CARD_SECONDS = 6.0
-AGENTS = {"claude": "Claude Code", "devin": "Devin", "codex": "Codex"}
+AGENTS = {"claude": "Claude Code", "devin": "Devin", "codex": "Codex", "antigravity": "Antigravity"}
 # Spoken lines say the agent, then the session's name (the tab title).
 _LINES = {
     "waiting": "{agent} needs you on {name}.",

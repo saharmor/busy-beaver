@@ -42,6 +42,11 @@ async def main() -> int:
         await asyncio.to_thread(run_hook, "codex", srv.port, env_file, None, turn)
         await asyncio.sleep(0.3)
         check("Hooks", "a signed Codex turn reaches the lab", watcher.state_of("codex", "t1") == "finished", str(watcher.state_of("codex", "t1")))
+        ag = {"conversationId": "ag1", "cwd": "/x/web", "hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "Check routes"}
+        r_ag = await asyncio.to_thread(run_hook, "antigravity", srv.port, env_file, ag)
+        await asyncio.sleep(0.3)
+        check("Hooks", "a signed Antigravity event reaches the lab", r_ag.returncode == 0 and watcher.state_of("antigravity", "ag1") == "working",
+              str(watcher.state_of("antigravity", "ag1")))
         ask = {"session_id": "h1", "cwd": "/Users/me/code/app", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "git status"}}
         hook = asyncio.create_task(asyncio.to_thread(run_hook, "permission", srv.port, env_file, ask))
         gate = srv.app.state.approvals

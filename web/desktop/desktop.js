@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const token = new URLSearchParams(location.search).get("token");
   if (token) history.replaceState(null, "", location.pathname);
-  const logos = {"Claude Code": "claude", Codex: "codex", Devin: "devin"};
+  const logos = {"Claude Code": "claude", Codex: "codex", Devin: "devin", Antigravity: "antigravity"};
   const states = {
     working: ["↻", "working"], waiting: ["!", "needs you"],
     finished: ["✓", "done"], error: ["!", "error"],

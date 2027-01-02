@@ -447,7 +447,8 @@ bool ds::reveal(Type type, uint32_t ink, const String& value, int x, int cy, int
 
 bool ds::logo(const char* name, int x, int y, int size, uint32_t bg) {
   const uint32_t* argb = !strcmp(name, "claude") ? kLogo_claude : !strcmp(name, "codex") ? kLogo_codex
-                       : !strcmp(name, "devin") ? kLogo_devin : !strcmp(name, "openai") ? kLogo_openai : nullptr;
+                       : !strcmp(name, "devin") ? kLogo_devin : !strcmp(name, "openai") ? kLogo_openai
+                       : !strcmp(name, "antigravity") ? kLogo_antigravity : nullptr;
   if (!argb) return false;
   for (int j = 0; j < size; ++j) {  // nearest sample of the 22 x 22 artwork
     for (int i = 0; i < size; ++i) {

@@ -873,7 +873,8 @@ using ds::Control;
 
 // A board row's agent ("Claude Code", "Codex", "Devin") as the logo the usage line draws; "" for anything else.
 const char* agentLogo(const String& agent) {
-  return agent.startsWith("Claude") ? "claude" : agent.startsWith("Codex") ? "codex" : agent.startsWith("Devin") ? "devin" : "";
+  return agent.startsWith("Claude") ? "claude" : agent.startsWith("Codex") ? "codex"
+       : agent.startsWith("Devin") ? "devin" : agent.startsWith("Antigravity") ? "antigravity" : "";
 }
 
 const char* moodWord(Mood mood) {
@@ -1853,10 +1854,12 @@ String identity(const String& agent, const String& key) {
   if (agent == "claude" || agent == "Claude") return "Claude Code";
   if (agent == "devin") return "Devin";
   if (agent == "codex") return "Codex";
+  if (agent == "antigravity") return "Antigravity";
   if (!agent.isEmpty()) return plain(agent);
   if (key.startsWith("claude:")) return "Claude Code";
   if (key.startsWith("codex:")) return "Codex";
   if (key.startsWith("devin:")) return "Devin";
+  if (key.startsWith("antigravity:")) return "Antigravity";
   return "Agent";
 }
 
@@ -1982,7 +1985,11 @@ ui::Box ui::newTaskButton() {
 
 ui::Box ui::taskCloseButton() { return laterButton(); }
 
-ui::Box ui::taskAgentButton(int i, int count) { return i >= 0 && i < count ? Box{12, 72 + 56 * i, 296, 48} : Box{}; }
+ui::Box ui::taskAgentButton(int i, int count) {
+  if (i < 0 || i >= count) return Box{};
+  if (count >= 4) return Box{12, 48 + 47 * i, 296, 41};
+  return Box{12, 72 + 56 * i, 296, 48};
+}
 
 String ui::taskAgentName(const String& agent) { return identity(agent, ""); }
 
